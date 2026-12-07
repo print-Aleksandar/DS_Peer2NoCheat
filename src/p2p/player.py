@@ -8,6 +8,7 @@ import threading
 import pygame
 
 from protocol import send_message, recv_message, ProtocolError
+from session import GameSession  # NEW
 
 
 with open("config.toml", "rb") as f:
@@ -106,6 +107,8 @@ class Player:
         self.y = None
         self.seq = 0
 
+        self.session = GameSession(self._queue_to_peer, self._queue_to_all)  # NEW
+
         self.status = "Connecting to server..."
         self.main_thread()
 
@@ -152,6 +155,7 @@ class Player:
                 with self.state_lock:
                     self.client_id = content
                     self.status = "Connected to server."
+                self.session.set_my_id(content)  # NEW
                 return
 
             if message_type != "rejected":
@@ -258,10 +262,7 @@ class Player:
 
     def _next_state(self) -> dict:
         self.seq += 1
-        return {
-            "type": "state",
-            "content": {"seq": self.seq, "x": self.x, "y": self.y}
-        }
+        return self.session.sign("state", {"seq": self.seq, "x": self.x, "y": self.y})  # NEW
 
     def _store_peer(self, store: dict, peer_id: int, sock: socket.socket):
         sock.settimeout(None)
@@ -345,6 +346,8 @@ class Player:
                         self.peer_pending.get(peer_id, {}).pop(content, None)
 
                 elif message_type == "state" and isinstance(content, dict):
+                    if not self.session.on_state(peer_id, message):  # NEW
+                        continue  # NEW
                     seq = content.get("seq")
                     x = content.get("x")
                     y = content.get("y")
@@ -393,6 +396,18 @@ class Player:
                 if self.peer_status.get(peer_id) != PEER_DEAD:
                     q.put(message)
 
+    def _queue_to_peer(self, peer_id: int, message: dict):  # NEW
+        with self.state_lock:
+            q = self.peer_send_queues.get(peer_id)
+            if q is not None and self.peer_status.get(peer_id) != PEER_DEAD:
+                q.put(message)
+
+    def _queue_to_all(self, message: dict):  # NEW
+        with self.state_lock:
+            for peer_id, q in self.peer_send_queues.items():
+                if self.peer_status.get(peer_id) != PEER_DEAD:
+                    q.put(message)
+
     def _accept_handshake(self, conn: socket.socket, my_id: int, expected: dict):
         conn.settimeout(PEER_HANDSHAKE_TIMEOUT)
         try:
@@ -404,7 +419,11 @@ class Player:
             if not isinstance(sender_id, int) or sender_id not in expected:
                 raise ProtocolError("unknown sender")
 
-            send_message(conn, {"type": f"hello {sender_id}", "content": my_id})
+            if not self.session.remember_key(sender_id, message.get("pubkey")):  # NEW
+                raise ProtocolError("bad public key")  # NEW
+
+            send_message(conn, {"type": f"hello {sender_id}", "content": my_id,
+                                "pubkey": self.session.public_key})  # NEW
             return sender_id
 
         except (OSError, ProtocolError) as _:
@@ -458,13 +477,17 @@ class Player:
             sock = None
             try:
                 sock = socket.create_connection(peer_addr, timeout=PEER_HANDSHAKE_TIMEOUT)
-                send_message(sock, {"type": f"hello {peer_id}", "content": my_id})
+                send_message(sock, {"type": f"hello {peer_id}", "content": my_id,
+                                    "pubkey": self.session.public_key})  # NEW
 
                 reply = recv_message(sock)
                 if (reply is None
                         or reply.get("type") != f"hello {my_id}"
                         or reply.get("content") != peer_id):
                     raise ProtocolError("bad hello reply")
+
+                if not self.session.remember_key(peer_id, reply.get("pubkey")):  # NEW
+                    raise ProtocolError("bad public key")  # NEW
 
                 self._store_peer(self.connected_to, peer_id, sock)
                 return
