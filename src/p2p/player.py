@@ -28,10 +28,10 @@ WIDTH = 800
 HEIGHT = 600
 FPS = 60
 
-PLAYER_STEP = 1
+PLAYER_STEP = 5  # NEW
 PLAYER_RADIUS = 10
 KEY_REPEAT_DELAY = 250
-KEY_REPEAT_INTERVAL = 10
+KEY_REPEAT_INTERVAL = 40  # NEW
 MOVE_KEYS = {
     pygame.K_w: (0, -PLAYER_STEP),
     pygame.K_s: (0, PLAYER_STEP),
@@ -264,7 +264,7 @@ class Player:
 
     def _next_state(self) -> dict:
         self.seq += 1
-        return self.session.sign("state", {"seq": self.seq, "x": self.x, "y": self.y})  # NEW
+        return self.session.make_state(self.seq, self.x, self.y)  # NEW
 
     def _store_peer(self, store: dict, peer_id: int, sock: socket.socket):
         sock.settimeout(None)
@@ -528,6 +528,8 @@ class Player:
     def move_player(self, key):
         step = MOVE_KEYS.get(key)
         if step is None:
+            if key == pygame.K_c and self.session.try_collect(self.x, self.y):  # NEW
+                self.broadcast_position()  # NEW
             return
 
         dx, dy = step
