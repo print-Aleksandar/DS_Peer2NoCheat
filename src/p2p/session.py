@@ -1,4 +1,4 @@
-"""GameSession: glue between player.py and the Phase 2 components.
+"""GameSession:
 
 player.py only calls this class through small hooks marked "# NEW", so the
 networking code (lobby, peer connections, queues) stays untouched.
@@ -12,6 +12,7 @@ import threading
 import time
 
 from crypto_utils import Identity, load_public_key, sign_message, verify_message
+from game_state import GameState
 from resources import SeedExchange, Schedule, combine_nonces, draw_resources
 
 
@@ -37,6 +38,8 @@ class GameSession:
         self.schedule = None
         self.game_start = None      # time.monotonic() when the game starts
         self.font = None
+
+        self.game = GameState()
 
     ### Identity and signatures
 
@@ -73,7 +76,32 @@ class GameSession:
 
     def on_state(self, peer_id: int, message: dict) -> bool:
         """True if player.py may use this state message."""
-        return self.check(peer_id, message)
+        if not self.check(peer_id, message):
+            return False
+        with self.lock:
+            self.game.on_peer_state(peer_id, message["content"])
+        return True
+
+    ### Game state: moves, collecting, scores
+
+    def make_state(self, seq: int, x: int, y: int) -> dict:
+        """My next signed STATE message (called by player.py under its state_lock)."""
+        with self.lock:
+            content = self.game.make_content(seq, self.game_time_ms(), x, y)
+        return self.sign("state", content)
+
+    def try_collect(self, x: int, y: int) -> bool:
+        """C was pressed: collect the closest free resource within 20 px."""
+        with self.lock:
+            if self.schedule is None or x is None:
+                return False
+            resources = self.schedule.resources_until(self.game_time_ms())
+            resource_id = self.game.find_collectable(resources, x, y)
+            if resource_id is None:
+                return False
+            self.game.collect(resource_id)
+        log(f"collected resource {resource_id}")
+        return True
 
     ### Shared seed and resources
 
@@ -152,13 +180,23 @@ class GameSession:
         if self.font is None:
             self.font = pygame.font.SysFont("Arial", 16)
 
+        now = self.game_time_ms()
         with self.lock:
             schedule = self.schedule
-        now = self.game_time_ms()
+            taken = self.game.taken()
+            scores = self.game.scores(self.my_id)
+            visible = []
+            if schedule is not None:
+                visible = [r for r in schedule.resources_until(now) if r[0] not in taken]
 
         if schedule is None:
             text = "Waiting for shared seed..."
         else:
-            draw_resources(screen, schedule.resources_until(now))
+            draw_resources(screen, visible)
             text = f"seed {schedule.seed[:8]}  round {schedule.round_number(now) + 1}  time {now // 1000}s"
         screen.blit(self.font.render(text, True, (180, 180, 180)), (8, 8))
+
+        parts = [f"P{pid}{' (you)' if pid == self.my_id else ''}: {score}"
+                 for pid, score in sorted(scores.items())]
+        score_text = self.font.render("   ".join(parts), True, (255, 255, 255))
+        screen.blit(score_text, score_text.get_rect(midtop=(screen.get_width() // 2, 8)))
