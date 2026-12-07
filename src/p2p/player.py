@@ -179,6 +179,8 @@ class Player:
                 self.accept_from = content["accept_from"]
                 self.start_in_seconds = content["start_in_seconds"]
                 self.start_time = time.monotonic()
+                self.session.on_lobby_closed([pid for pid, _ in self.connect_to + self.accept_from],  # NEW
+                                             self.start_time + self.start_in_seconds)  # NEW
 
         elif message_type == "rejected":
             with self.state_lock:
@@ -292,6 +294,7 @@ class Player:
             except OSError as _:
                 pass
 
+        self.session.on_peer_connected(peer_id)  # NEW
         threading.Thread(target=self._peer_sender_loop, args=(peer_id, sock, q), daemon=True).start()
         threading.Thread(target=self._peer_receive_loop, args=(peer_id, sock), daemon=True).start()
         threading.Thread(target=self._peer_ping_loop, args=(peer_id, sock), daemon=True).start()
@@ -354,6 +357,9 @@ class Player:
                     if isinstance(seq, int) and isinstance(x, int) and isinstance(y, int):
                         with self.state_lock:
                             self.peer_history.setdefault(peer_id, []).append((seq, x, y))
+
+                else:  # NEW
+                    self.session.on_message(peer_id, message)  # NEW
 
         except (OSError, ProtocolError) as _:
             pass
@@ -589,6 +595,7 @@ class Player:
 
     def draw_game(self):
         screen.fill((20, 20, 30))
+        self.session.draw(screen)  # NEW
 
         with self.state_lock:
             my_id = self.client_id
