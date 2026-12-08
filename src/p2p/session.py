@@ -8,12 +8,14 @@ state_lock, so the session never calls back into player.py (send_to /
 send_all) while holding self.lock.
 """
 
+import math
 import threading
 import time
 
 from crypto_utils import Identity, load_public_key, sign_message, verify_message
 from game_state import GameState
 from resources import SeedExchange, Schedule, combine_nonces, draw_resources
+from validator import Validator
 
 
 def log(text: str):
@@ -40,6 +42,8 @@ class GameSession:
         self.font = None
 
         self.game = GameState()
+        self.validator = Validator()
+        self.cheat_pos = None       # --cheat: position to report in the next state
 
     ### Identity and signatures
 
@@ -75,18 +79,36 @@ class GameSession:
         return True
 
     def on_state(self, peer_id: int, message: dict) -> bool:
-        """True if player.py may use this state message."""
+        """True if player.py may use this state message (to draw the player)."""
         if not self.check(peer_id, message):
             return False
+        content = message["content"]
         with self.lock:
-            self.game.on_peer_state(peer_id, message["content"])
+            reasons = self.validator.check(peer_id, content, self._resources_until, self.game_time_ms())
+            if reasons == ["BAD_FORMAT"]:
+                log(f"dropped state from peer {peer_id}: BAD_FORMAT")
+                return False
+            # only resources from valid states count for the score
+            accepted = self.validator.accepted_collected(peer_id)
+            self.game.on_peer_state(peer_id, dict(content, collected=accepted, score=len(accepted)))
+        if reasons:
+            log(f"peer {peer_id} is suspected of cheating: {', '.join(reasons)} (seq {content['seq']})")
         return True
+
+    def _resources_until(self, time_ms: int) -> list:
+        # caller holds self.lock
+        if self.schedule is None:
+            return []
+        return self.schedule.resources_until(time_ms)
 
     ### Game state: moves, collecting, scores
 
     def make_state(self, seq: int, x: int, y: int) -> dict:
         """My next signed STATE message (called by player.py under its state_lock)."""
         with self.lock:
+            if self.cheat_pos is not None:
+                x, y = self.cheat_pos
+                self.cheat_pos = None
             content = self.game.make_content(seq, self.game_time_ms(), x, y)
         return self.sign("state", content)
 
@@ -96,11 +118,29 @@ class GameSession:
             if self.schedule is None or x is None:
                 return False
             resources = self.schedule.resources_until(self.game_time_ms())
+            if self.cheat:
+                return self._cheat_collect(resources, x, y)
             resource_id = self.game.find_collectable(resources, x, y)
             if resource_id is None:
                 return False
             self.game.collect(resource_id)
         log(f"collected resource {resource_id}")
+        return True
+
+    def _cheat_collect(self, resources, x: int, y: int) -> bool:
+        """--cheat (demo only): teleport to the closest free resource anywhere
+        on the map and take it, and also claim the next one, which has not
+        spawned yet. The others should see TOO_FAST and NO_RESOURCE."""
+        # caller holds self.lock
+        taken = self.game.taken()
+        free = [r for r in resources if r[0] not in taken]
+        if not free:
+            return False
+        rid, _, rx, ry = min(free, key=lambda r: math.hypot(r[2] - x, r[3] - y))
+        self.game.collect(rid)
+        self.game.collect(len(resources))          # a resource that does not exist yet
+        self.cheat_pos = (rx, ry)
+        log(f"CHEAT: teleported to resource {rid} and claimed resource {len(resources)}")
         return True
 
     ### Shared seed and resources
@@ -200,3 +240,9 @@ class GameSession:
                  for pid, score in sorted(scores.items())]
         score_text = self.font.render("   ".join(parts), True, (255, 255, 255))
         screen.blit(score_text, score_text.get_rect(midtop=(screen.get_width() // 2, 8)))
+
+        with self.lock:
+            suspects = dict(self.validator.suspects)
+        for row, (pid, reasons) in enumerate(sorted(suspects.items())):
+            warning = self.font.render(f"P{pid} suspected of cheating: {', '.join(reasons)}", True, (255, 80, 80))
+            screen.blit(warning, warning.get_rect(midtop=(screen.get_width() // 2, 30 + 20 * row)))
