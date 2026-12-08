@@ -1,5 +1,6 @@
 import tomllib
 import socket
+import sys  # NEW
 import time
 import math
 import queue
@@ -107,7 +108,7 @@ class Player:
         self.y = None
         self.seq = 0
 
-        self.session = GameSession(self._queue_to_peer, self._queue_to_all)  # NEW
+        self.session = GameSession(self._queue_to_peer, self._queue_to_all, cheat="--cheat" in sys.argv)  # NEW
 
         self.status = "Connecting to server..."
         self.main_thread()
