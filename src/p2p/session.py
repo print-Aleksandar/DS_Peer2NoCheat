@@ -12,6 +12,7 @@ import math
 import threading
 import time
 
+from consensus import RoundEngine
 from crypto_utils import Identity, load_public_key, sign_message, verify_message
 from game_state import GameState
 from resources import SeedExchange, Schedule, combine_nonces, draw_resources
@@ -43,6 +44,8 @@ class GameSession:
 
         self.game = GameState()
         self.validator = Validator()
+        self.engine = None          # RoundEngine, created when the seed is ready
+        self.next_vote_round = 0
         self.cheat_pos = None       # --cheat: position to report in the next state
 
     ### Identity and signatures
@@ -84,6 +87,8 @@ class GameSession:
             return False
         content = message["content"]
         with self.lock:
+            if self.engine is not None and peer_id in self.engine.kicked:
+                return False        # kicked players are ignored (and not drawn)
             reasons = self.validator.check(peer_id, content, self._resources_until, self.game_time_ms())
             if reasons == ["BAD_FORMAT"]:
                 log(f"dropped state from peer {peer_id}: BAD_FORMAT")
@@ -91,6 +96,8 @@ class GameSession:
             # only resources from valid states count for the score
             accepted = self.validator.accepted_collected(peer_id)
             self.game.on_peer_state(peer_id, dict(content, collected=accepted, score=len(accepted)))
+            if not reasons and self.engine is not None:
+                self.engine.record_claims(peer_id, accepted, content["time"])
         if reasons:
             log(f"peer {peer_id} is suspected of cheating: {', '.join(reasons)} (seq {content['seq']})")
         return True
@@ -110,6 +117,8 @@ class GameSession:
                 x, y = self.cheat_pos
                 self.cheat_pos = None
             content = self.game.make_content(seq, self.game_time_ms(), x, y)
+            if self.engine is not None:
+                self.engine.record_claims(self.my_id, content["collected"], content["time"])
         return self.sign("state", content)
 
     def try_collect(self, x: int, y: int) -> bool:
@@ -175,6 +184,8 @@ class GameSession:
             self._on_seed_commit(peer_id, content)
         elif message_type == "seed_reveal":
             self._on_seed_reveal(peer_id, content)
+        elif message_type == "round_vote":
+            self._on_round_vote(peer_id, content)
 
     def _on_seed_commit(self, peer_id: int, content):
         reveal_now = False
@@ -207,7 +218,40 @@ class GameSession:
         # caller holds self.lock
         seed = combine_nonces(nonces)
         self.schedule = Schedule(seed)
+        self.engine = RoundEngine(seed, nonces.keys(), self.my_id)
+        threading.Thread(target=self._round_loop, daemon=True).start()
         log(f"shared seed ready: {seed[:16]}...")
+
+    ### Consensus rounds
+
+    def _round_loop(self):
+        """When a round (from the seed) ends, send my ROUND_VOTE for it."""
+        while True:
+            time.sleep(0.05)
+            with self.lock:
+                now = self.game_time_ms()
+                if self.next_vote_round >= self.schedule.round_number(now):
+                    continue
+                round_no = self.next_vote_round
+                self.next_vote_round += 1
+                # check the states up to the end of the previous round
+                until = self.schedule.round_ends[round_no - 1] if round_no > 0 else 0
+                cheaters = [pid for pid in self.validator.suspects if pid not in self.engine.kicked]
+                body = self.engine.make_vote(round_no, until, cheaters)
+                events = self.engine.take_events()
+            self.send_all(self.sign("round_vote", body))
+            for event in events:
+                log(event)
+
+    def _on_round_vote(self, peer_id: int, content):
+        with self.lock:
+            if self.engine is None:
+                return
+            if not self.engine.add_vote(peer_id, content):
+                log(f"ignored round_vote from peer {peer_id}")
+            events = self.engine.take_events()
+        for event in events:
+            log(event)
 
     def game_time_ms(self) -> int:
         if self.game_start is None:
@@ -243,6 +287,17 @@ class GameSession:
 
         with self.lock:
             suspects = dict(self.validator.suspects)
+            kicked = set(self.engine.kicked) if self.engine else set()
+            status = self.engine.status if self.engine else ""
+            winner = self.engine.winner if self.engine else None
         for row, (pid, reasons) in enumerate(sorted(suspects.items())):
-            warning = self.font.render(f"P{pid} suspected of cheating: {', '.join(reasons)}", True, (255, 80, 80))
+            text = f"P{pid} {'KICKED' if pid in kicked else 'suspected'} for cheating: {', '.join(reasons)}"
+            warning = self.font.render(text, True, (255, 80, 80))
             screen.blit(warning, warning.get_rect(midtop=(screen.get_width() // 2, 30 + 20 * row)))
+
+        if status:
+            line = self.font.render(status, True, (120, 220, 120))
+            screen.blit(line, (8, screen.get_height() - 26))
+        if winner is not None:
+            big = pygame.font.SysFont("Arial", 48).render(f"P{winner} wins!", True, (255, 220, 0))
+            screen.blit(big, big.get_rect(center=(screen.get_width() // 2, screen.get_height() // 2)))
