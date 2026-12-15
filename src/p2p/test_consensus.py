@@ -58,7 +58,7 @@ def test_cheater_is_kicked_when_all_others_agree():
     v1 = e1.make_vote(1, 5000, [2])
     e0.add_vote(1, v1)
     assert 2 in e0.kicked
-    assert e0.add_vote(2, {"round": 2, "until": 9000, "result_hash": "x", "cheaters": []}) is False
+    assert e0.add_vote(2, {"round": 2, "until": 9000, "result_hash": "x", "cheaters": [], "late": [], "rejoin": []}) is False
 
 
 def test_one_accusation_is_not_enough():
@@ -96,3 +96,49 @@ def test_winner_after_committed_round():
     share_vote(all_engines, 1, bodies[1])
     assert all_engines[0].winner == 0
     assert all_engines[0].status == "P0 wins!"
+
+
+def test_player_that_differs_adopts_the_agreed_result():
+    e0, e1, e2 = engines()
+    for engine in (e0, e1):
+        engine.record_claims(1, [4], 3000)             # e2 missed this state (lag)
+    v0 = e0.make_vote(1, 5000, [])
+    v1 = e1.make_vote(1, 5000, [])
+    e2.make_vote(1, 5000, [])
+    e2.add_vote(0, v0)
+    e2.add_vote(1, v1)                                 # committed, but not my hash
+    assert e2.needs_sync == [1]
+
+    assert not e2.adopt(1, round_result(SEED, 5000, PLAYERS, {}, set()))   # wrong hash
+    assert e2.adopt(1, e0.my_results[1])
+    assert e2.agreed == (1, e0.my_results[1])
+
+    # the next round is computed from the agreed base, so it matches again
+    assert e2.make_vote(2, 9000, [])["result_hash"] == e0.make_vote(2, 9000, [])["result_hash"]
+
+
+def vote(engine, round_no, cheaters=(), late=(), rejoin=()):
+    return {"round": round_no, "until": 0, "result_hash": "same", "cheaters": list(cheaters),
+            "late": list(late), "rejoin": list(rejoin)}
+
+
+def test_lag_exclusion_and_rejoin_need_two_thirds():
+    engine = RoundEngine(SEED, [0, 1, 2, 3], 0)
+    engine.add_vote(0, vote(engine, 1, late=[3]))
+    assert 3 in engine.active()                         # 1 of 3 others is not enough
+    engine.add_vote(1, vote(engine, 1, late=[3]))
+    engine.add_vote(2, vote(engine, 1, late=[3]))
+    assert 3 not in engine.active()                     # 3 of 4 active players (quorum 3)
+    assert engine.membership.should_pause() is False    # still 3 active
+
+    for pid in (0, 1):
+        engine.add_vote(pid, vote(engine, 2, rejoin=[3]))
+    assert 3 in engine.active()                         # 2 of 3 active = quorum 2
+
+
+def test_pause_below_three_active_players():
+    engine = RoundEngine(SEED, PLAYERS, 0)
+    engine.add_vote(0, vote(engine, 1, late=[2]))
+    engine.add_vote(1, vote(engine, 1, late=[2]))
+    assert engine.active() == {0, 1}
+    assert engine.membership.should_pause()

@@ -27,8 +27,12 @@ def canonical(obj) -> bytes:
 class Identity:
     """This player's key pair. The private key never leaves the process."""
 
-    def __init__(self):
-        self._private_key = Ed25519PrivateKey.generate()
+    def __init__(self, private_hex: str | None = None):
+        # a saved key (reconnect) or a new one
+        if private_hex is None:
+            self._private_key = Ed25519PrivateKey.generate()
+        else:
+            self._private_key = Ed25519PrivateKey.from_private_bytes(bytes.fromhex(private_hex))
         self.public_hex = self._private_key.public_key().public_bytes(
             encoding=serialization.Encoding.Raw,
             format=serialization.PublicFormat.Raw,
@@ -36,6 +40,14 @@ class Identity:
 
     def sign(self, data: bytes) -> str:
         return self._private_key.sign(data).hex()
+
+    def private_hex(self) -> str:
+        """Only for the local reconnect file, never sent to anybody."""
+        return self._private_key.private_bytes(
+            encoding=serialization.Encoding.Raw,
+            format=serialization.PrivateFormat.Raw,
+            encryption_algorithm=serialization.NoEncryption(),
+        ).hex()
 
 
 def load_public_key(public_hex) -> Ed25519PublicKey | None:
