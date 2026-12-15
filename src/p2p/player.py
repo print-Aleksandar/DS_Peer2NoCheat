@@ -27,6 +27,8 @@ WIDTH = 800
 HEIGHT = 600
 FPS = 60
 
+READY_BUTTON = pygame.Rect(300, 500, 200, 50)
+
 PLAYER_STEP = 1
 PLAYER_RADIUS = 10
 KEY_REPEAT_DELAY = 250
@@ -75,6 +77,8 @@ class Player:
 
         self.client_id = None
         self.player_count = 0
+        self.ready_count = 0
+        self.is_ready = False
         self.max_players = 0
 
         self.is_connected = False
@@ -160,6 +164,7 @@ class Player:
         if message_type == "player_count":
             with self.state_lock:
                 self.player_count = content["count"]
+                self.ready_count = content.get("ready", 0)
                 self.max_players = content["max"]
 
         elif message_type == "ping":
@@ -215,6 +220,19 @@ class Player:
         with self.state_lock:
             if self.rejection_reason is None:
                 self.status = "Disconnected from server."
+
+    def toggle_ready(self):
+        with self.state_lock:
+            if (not self.is_connected or not self.hello_received
+                    or self.lobby_closed or self.rejection_reason is not None):
+                return
+            self.is_ready = not self.is_ready
+            message_type = "READY" if self.is_ready else "UNREADY"
+
+        try:
+            self.send({"type": message_type})
+        except OSError as _:
+            self.is_connected = False
 
     def disconnect(self):
         self.is_connected = False
@@ -536,6 +554,10 @@ class Player:
             rejection_reason = self.rejection_reason
             rejection_message = self.rejection_message
             status = self.status
+            is_ready = self.is_ready
+            ready_count = self.ready_count
+            can_ready = (self.is_connected and self.hello_received
+                        and not self.lobby_closed and self.rejection_reason is None)
 
         self.draw_text("GAME LOBBY", font, (255, 255, 255), 100)
 
@@ -543,6 +565,8 @@ class Player:
             self.draw_text(f"Player ID: {client_id}", small_font, (200, 200, 200), 190)
 
         self.draw_text(f"Players: {player_count}/{max_players}", font, (100, 200, 255), 270)
+
+        self.draw_text(f"Ready: {ready_count}/{player_count}", small_font, (200, 200, 200), 310)
 
         if lobby_closed and start_time is not None:
             remaining = max(0, start_in_seconds - (time.monotonic() - start_time))
@@ -561,6 +585,12 @@ class Player:
 
         else:
             self.draw_text(status, small_font, (200, 200, 200), 350)
+
+        if can_ready:
+            pygame.draw.rect(screen, (200, 120, 40) if is_ready else (40, 160, 80),
+                            READY_BUTTON, border_radius=8)
+            label = small_font.render("UNREADY" if is_ready else "READY", True, (255, 255, 255))
+            screen.blit(label, label.get_rect(center=READY_BUTTON.center))
 
         pygame.display.flip()
 
@@ -598,6 +628,10 @@ class Player:
 
                 elif event.type == pygame.KEYDOWN and self.game_started:
                     self.move_player(event.key)
+
+                elif (event.type == pygame.MOUSEBUTTONDOWN and event.button == 1
+                    and not self.game_started and READY_BUTTON.collidepoint(event.pos)):
+                    self.toggle_ready()
 
             if self.lobby_closed and not self.p2p_started:
                 self.p2p_started = True
