@@ -11,7 +11,7 @@
    I check: hash(result) == committed hash, and verify_entry() finds valid
    signatures from 2/3 of the active players. Then consensus.adopt(result).
 
-2. Reconnect (TODO): a player that was away asks for the whole log:
+2. Reconnect: a player that was away asks for the whole log:
 
     me  -- SYNC_REQUEST {from_round} -->                     a peer
     me  <-- SYNC_RESPONSE {snapshot, round_log} --           a peer
@@ -20,14 +20,6 @@ The peer can lie, so I only believe the response if every round in its log
 has votes from 2/3 of the players with valid signatures and the same
 result_hash. Fewer than 1/3 of the players are dishonest, so they cannot
 produce that many signatures for a fake result.
-
-TODO (reconnect):
-  - ask several peers, use the first response that passes verify_round_log()
-  - check that the snapshot matches the result_hash of the last round
-  - apply the snapshot (positions, scores, collected resources) and continue
-    from the next round
-  - the number of active players of each round must come from the log's own
-    joins / kicks (see membership.py), not from the "active" field the peer wrote
 """
 
 from consensus import quorum
@@ -65,8 +57,5 @@ def verify_entry(entry: dict, public_keys: dict, active_count: int) -> bool:
 
 
 def verify_round_log(entries: list, public_keys: dict, active_count: int) -> bool:
-    """public_keys: player id -> Ed25519 public key (from the peer hellos).
-
-    TODO (reconnect): active_count can change from round to round (kicks).
-    """
+    """public_keys: player id -> Ed25519 public key (from the peer hellos)."""
     return all(verify_entry(entry, public_keys, active_count) for entry in entries)

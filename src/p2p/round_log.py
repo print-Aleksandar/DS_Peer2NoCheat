@@ -4,9 +4,6 @@ Every entry is one committed round with the signed ROUND_VOTE messages that
 committed it. Those votes are the proof: anybody can check the signatures,
 so a peer cannot invent a round result. The log is what sync.py sends to a
 player that reconnects or that has a different result.
-
-TODO:
-  - keep a snapshot every few rounds so a sync does not need the whole log
 """
 
 

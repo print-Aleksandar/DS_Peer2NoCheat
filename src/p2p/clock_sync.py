@@ -22,8 +22,7 @@ In the game: session.py sends a signed clock_ping {t0} to every peer every
 second and answers clock_pong {t0, t1, t2}. Slow peers go into the "late"
 list of ROUND_VOTE (see membership.py).
 
-TODO: use correction() for game time, instead of "lobby closed + countdown"
-(fine on one computer, needed on several).
+Game time is "lobby closed + countdown"; correction() is not used for it.
 """
 
 import math

@@ -1,6 +1,6 @@
 import tomllib
 import socket
-import sys  # NEW
+import sys
 import time
 import math
 import queue
@@ -9,7 +9,7 @@ import threading
 import pygame
 
 from protocol import send_message, recv_message, ProtocolError
-from session import GameSession  # NEW
+from session import GameSession
 
 
 with open("config.toml", "rb") as f:
@@ -29,10 +29,10 @@ WIDTH = 800
 HEIGHT = 600
 FPS = 60
 
-PLAYER_STEP = 5  # NEW
+PLAYER_STEP = 5
 PLAYER_RADIUS = 10
 KEY_REPEAT_DELAY = 250
-KEY_REPEAT_INTERVAL = 40  # NEW
+KEY_REPEAT_INTERVAL = 40
 MOVE_KEYS = {
     pygame.K_w: (0, -PLAYER_STEP),
     pygame.K_s: (0, PLAYER_STEP),
@@ -108,8 +108,8 @@ class Player:
         self.y = None
         self.seq = 0
 
-        self.session = GameSession(self._queue_to_peer, self._queue_to_all, sys.argv[1:])  # NEW
-        self.session.enable_reconnect(self.p2p_socket, self._reconnected_peer)  # NEW
+        self.session = GameSession(self._queue_to_peer, self._queue_to_all, sys.argv[1:])
+        self.session.enable_reconnect(self.p2p_socket, self._reconnected_peer)
 
         self.status = "Connecting to server..."
         self.main_thread()
@@ -157,7 +157,7 @@ class Player:
                 with self.state_lock:
                     self.client_id = content
                     self.status = "Connected to server."
-                self.session.set_my_id(content)  # NEW
+                self.session.set_my_id(content)
                 return
 
             if message_type != "rejected":
@@ -181,8 +181,8 @@ class Player:
                 self.accept_from = content["accept_from"]
                 self.start_in_seconds = content["start_in_seconds"]
                 self.start_time = time.monotonic()
-                self.session.on_lobby_closed(self.connect_to + self.accept_from,  # NEW
-                                             self.start_time + self.start_in_seconds)  # NEW
+                self.session.on_lobby_closed(self.connect_to + self.accept_from,
+                                             self.start_time + self.start_in_seconds)
 
         elif message_type == "rejected":
             with self.state_lock:
@@ -266,7 +266,7 @@ class Player:
 
     def _next_state(self) -> dict:
         self.seq += 1
-        return self.session.make_state(self.seq, self.x, self.y)  # NEW
+        return self.session.make_state(self.seq, self.x, self.y)
 
     def _store_peer(self, store: dict, peer_id: int, sock: socket.socket):
         sock.settimeout(None)
@@ -296,7 +296,7 @@ class Player:
             except OSError as _:
                 pass
 
-        self.session.on_peer_connected(peer_id)  # NEW
+        self.session.on_peer_connected(peer_id)
         threading.Thread(target=self._peer_sender_loop, args=(peer_id, sock, q), daemon=True).start()
         threading.Thread(target=self._peer_receive_loop, args=(peer_id, sock), daemon=True).start()
         threading.Thread(target=self._peer_ping_loop, args=(peer_id, sock), daemon=True).start()
@@ -351,8 +351,8 @@ class Player:
                         self.peer_pending.get(peer_id, {}).pop(content, None)
 
                 elif message_type == "state" and isinstance(content, dict):
-                    if not self.session.on_state(peer_id, message):  # NEW
-                        continue  # NEW
+                    if not self.session.on_state(peer_id, message):
+                        continue
                     seq = content.get("seq")
                     x = content.get("x")
                     y = content.get("y")
@@ -360,8 +360,8 @@ class Player:
                         with self.state_lock:
                             self.peer_history.setdefault(peer_id, []).append((seq, x, y))
 
-                else:  # NEW
-                    self.session.on_message(peer_id, message)  # NEW
+                else:
+                    self.session.on_message(peer_id, message)
 
         except (OSError, ProtocolError) as _:
             pass
@@ -404,38 +404,38 @@ class Player:
                 if self.peer_status.get(peer_id) != PEER_DEAD:
                     q.put(message)
 
-    def _reconnected_peer(self, peer_id: int, sock: socket.socket, i_connected: bool):  # NEW
-        with self.state_lock:  # NEW
-            self.connected_to.pop(peer_id, None)  # NEW: the old, dead connection
-            self.accepted_from.pop(peer_id, None)  # NEW
-            seq_before = self.seq  # NEW
-        self._store_peer(self.connected_to if i_connected else self.accepted_from, peer_id, sock)  # NEW
-        with self.state_lock:  # NEW: _store_peer sent a new state only to this peer,
-            state = self.session.own_state(seq_before + 1)  # NEW: the others need it too,
-            if state is not None and self.seq == seq_before + 1:  # NEW: or their hash chain breaks
-                for pid, q in self.peer_send_queues.items():  # NEW
-                    if pid != peer_id and self.peer_status.get(pid) != PEER_DEAD:  # NEW
-                        q.put(state)  # NEW
+    def _reconnected_peer(self, peer_id: int, sock: socket.socket, i_connected: bool):
+        with self.state_lock:
+            self.connected_to.pop(peer_id, None)  # the old, dead connection
+            self.accepted_from.pop(peer_id, None)
+            seq_before = self.seq
+        self._store_peer(self.connected_to if i_connected else self.accepted_from, peer_id, sock)
+        with self.state_lock:  # _store_peer sent a new state only to this peer,
+            state = self.session.own_state(seq_before + 1)  # the others need it too,
+            if state is not None and self.seq == seq_before + 1:  # or their hash chain breaks
+                for pid, q in self.peer_send_queues.items():
+                    if pid != peer_id and self.peer_status.get(pid) != PEER_DEAD:
+                        q.put(state)
 
-    def _resume_game(self, my_id: int, x, y, seq: int):  # NEW: called after a reconnect sync
-        with self.state_lock:  # NEW
-            self.client_id = my_id  # NEW
-            self.x = x if x is not None else random.randint(PLAYER_RADIUS, WIDTH - PLAYER_RADIUS)  # NEW
-            self.y = y if y is not None else random.randint(PLAYER_RADIUS, HEIGHT - PLAYER_RADIUS)  # NEW
-            self.seq = seq  # NEW
-            self.lobby_closed = self.p2p_started = self.game_started = True  # NEW
-            self.status = "Reconnected."  # NEW
-            for peer_id, position in self.session.peer_positions().items():  # NEW: draw the others now,
-                self.peer_history.setdefault(peer_id, []).append(position)  # NEW: not after they move
-        self.broadcast_position()  # NEW
+    def _resume_game(self, my_id: int, x, y, seq: int):  # called after a reconnect sync
+        with self.state_lock:
+            self.client_id = my_id
+            self.x = x if x is not None else random.randint(PLAYER_RADIUS, WIDTH - PLAYER_RADIUS)
+            self.y = y if y is not None else random.randint(PLAYER_RADIUS, HEIGHT - PLAYER_RADIUS)
+            self.seq = seq
+            self.lobby_closed = self.p2p_started = self.game_started = True
+            self.status = "Reconnected."
+            for peer_id, position in self.session.peer_positions().items():  # draw the others now,
+                self.peer_history.setdefault(peer_id, []).append(position)  # not after they move
+        self.broadcast_position()
 
-    def _queue_to_peer(self, peer_id: int, message: dict):  # NEW
+    def _queue_to_peer(self, peer_id: int, message: dict):
         with self.state_lock:
             q = self.peer_send_queues.get(peer_id)
             if q is not None and self.peer_status.get(peer_id) != PEER_DEAD:
                 q.put(message)
 
-    def _queue_to_all(self, message: dict):  # NEW
+    def _queue_to_all(self, message: dict):
         with self.state_lock:
             for peer_id, q in self.peer_send_queues.items():
                 if self.peer_status.get(peer_id) != PEER_DEAD:
@@ -452,11 +452,11 @@ class Player:
             if not isinstance(sender_id, int) or sender_id not in expected:
                 raise ProtocolError("unknown sender")
 
-            if not self.session.remember_key(sender_id, message.get("pubkey")):  # NEW
-                raise ProtocolError("bad public key")  # NEW
+            if not self.session.remember_key(sender_id, message.get("pubkey")):
+                raise ProtocolError("bad public key")
 
             send_message(conn, {"type": f"hello {sender_id}", "content": my_id,
-                                "pubkey": self.session.public_key})  # NEW
+                                "pubkey": self.session.public_key})
             return sender_id
 
         except (OSError, ProtocolError) as _:
@@ -511,7 +511,7 @@ class Player:
             try:
                 sock = socket.create_connection(peer_addr, timeout=PEER_HANDSHAKE_TIMEOUT)
                 send_message(sock, {"type": f"hello {peer_id}", "content": my_id,
-                                    "pubkey": self.session.public_key})  # NEW
+                                    "pubkey": self.session.public_key})
 
                 reply = recv_message(sock)
                 if (reply is None
@@ -519,8 +519,8 @@ class Player:
                         or reply.get("content") != peer_id):
                     raise ProtocolError("bad hello reply")
 
-                if not self.session.remember_key(peer_id, reply.get("pubkey")):  # NEW
-                    raise ProtocolError("bad public key")  # NEW
+                if not self.session.remember_key(peer_id, reply.get("pubkey")):
+                    raise ProtocolError("bad public key")
 
                 self._store_peer(self.connected_to, peer_id, sock)
                 return
@@ -553,12 +553,12 @@ class Player:
         self.broadcast_position()
 
     def move_player(self, key):
-        if not self.session.can_play():  # NEW: paused, stopped or game over
-            return  # NEW
+        if not self.session.can_play():  # paused, stopped or game over
+            return
         step = MOVE_KEYS.get(key)
         if step is None:
-            if key == pygame.K_c and self.session.try_collect(self.x, self.y):  # NEW
-                self.broadcast_position()  # NEW
+            if key == pygame.K_c and self.session.try_collect(self.x, self.y):
+                self.broadcast_position()
             return
 
         dx, dy = step
@@ -626,7 +626,7 @@ class Player:
 
     def draw_game(self):
         screen.fill((20, 20, 30))
-        self.session.draw(screen)  # NEW
+        self.session.draw(screen)
 
         with self.state_lock:
             my_id = self.client_id
@@ -650,11 +650,11 @@ class Player:
 
     def main_thread(self):
         pygame.key.set_repeat(KEY_REPEAT_DELAY, KEY_REPEAT_INTERVAL)
-        if self.session.reconnect_id is None:  # NEW
+        if self.session.reconnect_id is None:
             self.connect()
-        else:  # NEW: python player.py --reconnect ID, skips the (closed) lobby
-            self.status = "Reconnecting..."  # NEW
-            self.session.start_reconnect(self._reconnected_peer, self._resume_game)  # NEW
+        else:  # python player.py --reconnect ID, skips the (closed) lobby
+            self.status = "Reconnecting..."
+            self.session.start_reconnect(self._reconnected_peer, self._resume_game)
 
         while self.is_running:
             for event in pygame.event.get():

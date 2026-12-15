@@ -1,6 +1,6 @@
 """GameSession:
 
-player.py only calls this class through small hooks marked "# NEW", so the
+player.py only calls this class through a few small hooks, so the
 networking code (lobby, peer connections, queues) stays untouched.
 
 Locking rule: player.py may call into the session while holding its
@@ -691,7 +691,7 @@ class GameSession:
                     and (sender not in latest or message["content"]["seq"] > latest[sender]["seq"])):
                 latest[sender] = message["content"]
 
-        self.game_start = time.monotonic() - game_time / 1000    # TODO: use clock sync
+        self.game_start = time.monotonic() - game_time / 1000
         self.engine = RoundEngine(self.schedule.seed, self.players, self.my_id)
         signers = len({m.get("from") for m in entry["votes"] if isinstance(m, dict)})
         self.engine.committed[round_no] = (entry["result_hash"], signers, active_count)

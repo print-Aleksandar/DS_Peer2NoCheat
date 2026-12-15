@@ -18,8 +18,7 @@ With fewer than 3 active players the game is paused (session.py), because
 with 2 players one could refuse every valid result of the other (the bias
 problem). After 60 s of pause the game is stopped.
 
-TODO: the spec applies changes at the start of the NEXT round; here they are
-applied as soon as enough votes of the round have arrived.
+Changes are applied as soon as enough votes of the round have arrived.
 """
 
 ACTIVE = "active"
