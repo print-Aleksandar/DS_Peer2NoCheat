@@ -12,6 +12,7 @@ with open("config.toml", "rb") as f:
 
 SERVER_ADDRESS: str = config["SERVER_ADDRESS"]
 SERVER_PORT: int = config["SERVER_PORT"]
+MIN_PLAYERS: int = config["MIN_PLAYERS"]
 MAX_PLAYERS: int = config["MAX_PLAYERS"]
 PING_PONG_ON_SECONDS: int = config["PING_PONG_ON_SECONDS"]
 RTT_CHECK_ON_SECONDS: int = config["RTT_CHECK_ON_SECONDS"]
@@ -20,11 +21,6 @@ RTT_MAX_MS: int = config["RTT_MAX_MS"]
 SIGMA_MIN_CLIENTS: int = config["SIGMA_MIN_CLIENTS"]
 SIGMA_FACTOR: float = config["SIGMA_FACTOR"]
 GAME_START_DELAY_SECONDS: int = config["GAME_START_DELAY_SECONDS"]
-MIN_PLAYERS: int = config["MIN_PLAYERS"]
-WAIT_FOR_MORE_PLAYERS_SECONDS: int = config["WAIT_FOR_MORE_PLAYERS_SECONDS"]
-
-if not 3 <= MIN_PLAYERS <= MAX_PLAYERS <= 30:
-    raise ValueError("config must satisfy 3 <= MIN_PLAYERS <= MAX_PLAYERS <= 30")
 
 
 from protocol import send_message, recv_message, ProtocolError
@@ -203,13 +199,10 @@ class LobbyServer:
                     }
                 })
 
-    def distribute_peers(self):
-        with self.state_lock:
-            clients = dict(self.clients)
-
+    def distribute_peers(self, clients: dict):
         for cid, client in clients.items():
-            connect_to = [tuple((ccid, clients[ccid].p2p_socket_address)) for ccid in clients.keys() if cid < ccid]
-            accept_from = [tuple((ccid, clients[ccid].p2p_socket_address)) for ccid in clients.keys() if cid > ccid]
+            connect_to = [(ccid, clients[ccid].p2p_socket_address) for ccid in clients if cid > ccid]
+            accept_from = [(ccid, clients[ccid].p2p_socket_address) for ccid in clients if cid < ccid]
 
             try:
                 client.send({
@@ -244,37 +237,41 @@ class LobbyServer:
         with self.state_lock:
             if not self.all_ready():
                 return
+            self.is_lobby_closed = True
 
         threading.Thread(target=self.close_lobby, daemon=True).start()
 
     def close_lobby(self):
-        time.sleep(WAIT_FOR_MORE_PLAYERS_SECONDS)
-
         with self.state_lock:
-            if not self.all_ready():
-                return
-            self.is_lobby_closed = True
-
-        self.distribute_peers()
-        time.sleep(GAME_START_DELAY_SECONDS)
-        self.disconnect_all()
-
-    def disconnect_all(self):
-        with self.state_lock:
-            clients = list(self.clients.values())
+            clients = dict(self.clients)
             self.clients.clear()
             self.ready.clear()
 
-        for client in clients:
+        self.distribute_peers(clients)
+
+        for client in clients.values():
             try:
-                client.socket.shutdown(socket.SHUT_RDWR)
+                client.socket.shutdown(socket.SHUT_WR)
             except OSError as _:
                 pass
 
+        time.sleep(GAME_START_DELAY_SECONDS)
+
+        for client in clients.values():
             try:
                 client.socket.close()
             except OSError as _:
                 pass
+
+        try:
+            self.lobby_server.shutdown(socket.SHUT_RDWR)
+        except OSError as _:
+            pass
+
+        try:
+            self.lobby_server.close()
+        except OSError as _:
+            pass
 
     def reject_socket(self, client_socket: socket.socket, reason: str, message: str):
         try:
@@ -296,7 +293,7 @@ class LobbyServer:
             self.reject_socket(client_socket, "high_ping",
                                f"Rejected: no hello within {RTT_MAX_MS} ms")
             return
-        except ProtocolError as _:
+        except (ProtocolError, OSError) as _:
             self.reject_socket(client_socket, "protocol_violation",
                                "Rejected: malformed message")
             return
@@ -314,6 +311,7 @@ class LobbyServer:
         p2p_socket_address = tuple(message["content"])
 
         client = Client(client_socket, client_address, p2p_socket_address, None)
+        just_filled = False
         registered = False
         send_failed = False
 
@@ -325,6 +323,9 @@ class LobbyServer:
                     self.clients[client.client_id] = client
                     self.ready[client.client_id] = False
                     registered = True
+                    if len(self.clients) >= MAX_PLAYERS:
+                        self.is_lobby_closed = True
+                        just_filled = True
 
             if registered:
                 try:
@@ -337,7 +338,7 @@ class LobbyServer:
                         "type": "rejected",
                         "content": {
                             "reason": "lobby_full",
-                            "message": f"Rejected: lobby is full or closed (limit {MAX_PLAYERS})"
+                            "message": f"Rejected: player limit ({MAX_PLAYERS}) exceeded, the game starts in a few seconds"
                         }
                     })
                 except OSError as _:
@@ -347,13 +348,19 @@ class LobbyServer:
             client_socket.close()
             return
 
+        threading.Thread(target=self.client_thread, args=(client,), daemon=True).start()
+
         if send_failed:
             self.remove_client(client.client_id)
+            if just_filled:
+                with self.state_lock:
+                    self.is_lobby_closed = False
             return
 
         self.broadcast_player_count()
 
-        threading.Thread(target=self.client_thread, args=(client,), daemon=True).start()
+        if just_filled:
+            threading.Thread(target=self.close_lobby, daemon=True).start()
 
     def client_thread(self, client: Client):
         try:
@@ -372,20 +379,29 @@ class LobbyServer:
 
                 elif message_type == "UNREADY":
                     self.set_ready(client.client_id, False)
+
         except (ProtocolError, OSError) as _:
             pass
 
         self.remove_client(client.client_id)
-        client.socket.close()
+
+        try:
+            client.socket.close()
+        except OSError as _:
+            pass
 
     def main_thread(self):
         while True:
             try:
                 client_socket, client_address = self.lobby_server.accept()
-            except Exception as _:
-                raise RuntimeError("Accepting client exception.")
+            except OSError:
+                return
 
-            threading.Thread(target=self.handle_new_client, args=(client_socket, client_address), daemon=True).start()
+            threading.Thread(
+                target=self.handle_new_client,
+                args=(client_socket, client_address),
+                daemon=True
+            ).start()
 
 
 if __name__ == "__main__":
